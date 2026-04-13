@@ -1,0 +1,22 @@
+name: l8-sequential-proof-lift
+
+on:
+  workflow_call:
+
+jobs:
+  l8-sequential-proof-lift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Coq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y coq
+      - name: Require coqc
+        run: coqc --version
+      - name: Check SequentialProofLift.v
+        working-directory: src/microkernel/l8_sequential_proof_lift
+        run: coqc proof/SequentialProofLift.v
+      - name: Run L8 Sequential Proof Lift
+        working-directory: src/microkernel/l8_sequential_proof_lift
+        run: cargo test

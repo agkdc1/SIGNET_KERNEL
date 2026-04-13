@@ -1,0 +1,8 @@
+/target/
+**/*.log
+**/*.vo
+**/*.vos
+**/*.vok
+**/*.glob
+**/*.aux
+.DS_Store

@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "mva1.text.full-barrier",
+      "description": "Release ELF .text contains a full architectural memory barrier pattern for FenceFull obligations.",
+      "boundary_kind": "section",
+      "boundary_name": ".text",
+      "requirements": [
+        {
+          "id": "fence-full",
+          "obligation": "fence-full",
+          "accepted_patterns": [
+            "fence iorw,iorw",
+            "fence rw,rw"
+          ],
+          "min_count": 1,
+          "rationale": "MVA-1 accepts full data-ordering barriers emitted in shipped code; DWARF and Rust ZST token names are intentionally not used."
+        }
+      ],
+      "proof_assumption_refs": [
+        "mva1:release-elf-exact-artifact",
+        "proof-boundary:riscv-fence-token-to-instruction-mapping"
+      ]
+    },
+    {
+      "id": "mva1.text.load-load",
+      "description": "Release ELF .text contains a load/load or stronger data fence pattern.",
+      "boundary_kind": "section",
+      "boundary_name": ".text",
+      "requirements": [
+        {
+          "id": "fence-load-load",
+          "obligation": "fence-load-load",
+          "accepted_patterns": [
+            "fence r,r",
+            "fence rw,rw",
+            "fence iorw,iorw"
+          ],
+          "min_count": 1,
+          "rationale": "Load/load obligations can be discharged by an exact or stronger shipped RISC-V data fence pattern."
+        }
+      ],
+      "proof_assumption_refs": [
+        "mva1:release-elf-exact-artifact",
+        "proof-boundary:riscv-fence-token-to-instruction-mapping"
+      ]
+    },
+    {
+      "id": "mva1.text.instruction-sync",
+      "description": "Release ELF .text contains instruction synchronization emitted as fence.i.",
+      "boundary_kind": "section",
+      "boundary_name": ".text",
+      "requirements": [
+        {
+          "id": "fence-i-sync",
+          "obligation": "fence-i-sync",
+          "accepted_patterns": [
+            "fence.i"
+          ],
+          "min_count": 1,
+          "rationale": "Instruction synchronization is audited as a shipped instruction pattern rather than as a Rust marker token."
+        }
+      ],
+      "proof_assumption_refs": [
+        "mva1:release-elf-exact-artifact",
+        "proof-boundary:riscv-instruction-sync"
+      ]
+    },
+    {
+      "id": "mva1.text.translation-sync",
+      "description": "Release ELF .text contains supervisor address-translation synchronization emitted as sfence.vma.",
+      "boundary_kind": "section",
+      "boundary_name": ".text",
+      "requirements": [
+        {
+          "id": "sfence-vma",
+          "obligation": "sfence-vma",
+          "accepted_patterns": [
+            "sfence.vma"
+          ],
+          "min_count": 1,
+          "rationale": "Translation synchronization is audited through the final ELF disassembly over the .text boundary."
+        }
+      ],
+      "proof_assumption_refs": [
+        "mva1:release-elf-exact-artifact",
+        "proof-boundary:riscv-translation-sync"
+      ]
+    }
+  ]
+}

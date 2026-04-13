@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "required_machine": "virt",
+  "required_qemu_args": [
+    "-machine",
+    "virt",
+    "-nographic"
+  ],
+  "required_boot_signal": "BOOT",
+  "required_events": [
+    {
+      "sequence": 1,
+      "kind": "milestone",
+      "code_hex": "1000",
+      "label": "reset-vector"
+    },
+    {
+      "sequence": 2,
+      "kind": "milestone",
+      "code_hex": "1100",
+      "label": "assembly-entry"
+    },
+    {
+      "sequence": 3,
+      "kind": "milestone",
+      "code_hex": "1200",
+      "label": "rust-entry"
+    },
+    {
+      "sequence": 4,
+      "kind": "milestone",
+      "code_hex": "1300",
+      "label": "constructor-start"
+    },
+    {
+      "sequence": 5,
+      "kind": "milestone",
+      "code_hex": "1310",
+      "label": "constructor-complete"
+    },
+    {
+      "sequence": 6,
+      "kind": "milestone",
+      "code_hex": "1400",
+      "label": "paging-activated"
+    },
+    {
+      "sequence": 7,
+      "kind": "milestone",
+      "code_hex": "1500",
+      "label": "traps-live"
+    },
+    {
+      "sequence": 8,
+      "kind": "milestone",
+      "code_hex": "1600",
+      "label": "user-image-ready"
+    },
+    {
+      "sequence": 9,
+      "kind": "milestone",
+      "code_hex": "1610",
+      "label": "user-context-ready"
+    },
+    {
+      "sequence": 10,
+      "kind": "milestone",
+      "code_hex": "1700",
+      "label": "user-mode-entered"
+    },
+    {
+      "sequence": 11,
+      "kind": "milestone",
+      "code_hex": "1710",
+      "label": "user-trap-handled"
+    },
+    {
+      "sequence": 12,
+      "kind": "milestone",
+      "code_hex": "1FFF",
+      "label": "bring-up-success"
+    },
+    {
+      "sequence": 13,
+      "kind": "success",
+      "code_hex": "0000",
+      "label": "success"
+    }
+  ]
+}

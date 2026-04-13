@@ -1,0 +1,11 @@
+[package]
+name = "kernel-qemu-virt-boot"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[dependencies]
+kernel = { path = ".." }
+
+[build-dependencies]
+cc = "1"

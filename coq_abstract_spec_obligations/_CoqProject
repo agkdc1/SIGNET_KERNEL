@@ -1,0 +1,9 @@
+-Q proof CoqAbstractSpecObligations
+proof/AbstractSpec.v
+proof/CapabilityIsolation.v
+proof/EpochSafetyObligations.v
+proof/IpcHandoffCorrectness.v
+proof/SequentialProofLiftObligations.v
+proof/AddressSpaceInvariants.v
+proof/AbstractRefinementObligations.v
+proof/ObligationTraceability.v

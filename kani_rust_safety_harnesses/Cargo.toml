@@ -1,0 +1,22 @@
+[package]
+name = "kani_rust_safety_harnesses"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+kernel = { path = "../kernel" }
+
+[package.metadata.kani.flags]
+default-unwind = "8"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

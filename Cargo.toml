@@ -1,0 +1,30 @@
+[workspace]
+members = [
+    "kernel",
+    "kernel/qemu_virt_boot",
+    "coq_abstract_spec_obligations",
+    "kani_rust_safety_harnesses",
+    "qemu_hardware_boundary_evidence",
+    "aeneas_extraction_model",
+    "mva1_binary_provenance",
+    "mva1_coq_artifact_binding",
+    "mva1_fence_verification_rules",
+    "mva1_kani_evidence",
+    "mva1_objdump_audit_tool",
+    "mva1_qemu_evidence",
+    "mva1_refinement_manifest",
+    "mva1_release_bundle",
+    "mva1_tcb_manifest",
+    "l6_ipc_fastpath_correctness_proofs",
+    "l8_sequential_proof_lift",
+]
+resolver = "2"
+
+[workspace.package]
+license = "Apache-2.0"
+repository = "https://github.com/signet-kernel/signet"
+
+[profile.release]
+lto = true
+strip = true
+panic = "abort"

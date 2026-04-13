@@ -1,0 +1,6 @@
+Signet Microkernel
+Copyright 2026 Signet contributors
+
+This public staging export contains the Signet microkernel research code, verification harnesses, tooling, and curated evidence summaries. Signet is provided under the Apache License, Version 2.0.
+
+This research release is not seL4-equivalent, not production-ready, not safety-certified, and does not include a full-kernel refinement proof.

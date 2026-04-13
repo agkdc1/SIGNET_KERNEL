@@ -1,0 +1,15 @@
+name: mva1-coq-artifact-binding
+
+on:
+  workflow_call:
+
+jobs:
+  mva1-coq-artifact-binding:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run MVA-1 Coq Artifact Binding
+        working-directory: src/microkernel/mva1_coq_artifact_binding
+        run: |
+          cargo test
+          cargo run -- --root "${GITHUB_WORKSPACE}/src/microkernel" --fail-on-missing-marker

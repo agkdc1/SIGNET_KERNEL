@@ -1,0 +1,12 @@
+[package]
+name = "coq_abstract_spec_obligations"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "coq-abstract-spec-obligations"
+path = "src/main.rs"
