@@ -204,6 +204,13 @@ pub struct CapabilityRevocationRecord {
     pub revoked_at_epoch: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapabilityDerivationLink {
+    pub parent_capability_id: CapabilityId,
+    pub child_capability_id: CapabilityId,
+    pub depth: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KernelHaltReason {
     GlobalEpochOverflow { observed_epoch: u64 },
@@ -230,10 +237,28 @@ pub struct EpochAdvanceOutcome {
 pub enum KernelMutationError {
     KernelHalted(KernelHaltReason),
     RevocationOrderingInProgress(revocation_ordering::RevocationOrderingState),
-    CapabilityAlreadyExists { capability_id: CapabilityId },
-    UnknownCapability { capability_id: CapabilityId },
+    CapabilityAlreadyExists {
+        capability_id: CapabilityId,
+    },
+    UnknownCapability {
+        capability_id: CapabilityId,
+    },
     CapabilityIdInvalid(CapabilityIdError),
-    CapacityExceeded { capacity: usize },
+    CapacityExceeded {
+        capacity: usize,
+    },
+    DuplicateDerivation {
+        parent_capability_id: CapabilityId,
+        child_capability_id: CapabilityId,
+    },
+    DerivationDepthExceeded {
+        parent_capability_id: CapabilityId,
+        requested_depth: u8,
+        max_depth: u8,
+    },
+    DerivationCycle {
+        capability_id: CapabilityId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

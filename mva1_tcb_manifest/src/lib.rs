@@ -311,7 +311,7 @@ fn audited_entries(root: &Path) -> Result<Vec<TcbManifestEntry>, TcbManifestErro
             trusted_scope: "Assembly transfers to boot_rust_entry with a handoff record; Rust validation resolves the handoff before entering boot_first_rust_instruction.",
             proof_boundary_role: "The formal capability-governed kernel boundary begins only after resolve_boot_handoff returns BootSuccessHandoff and records BootMilestone::TransferToRust.",
             sources: &[SourceTemplate {
-                path: "kernel/src/boot/p17_boot_tcb_contract.rs",
+                path: "kernel/src/boot/boot_tcb_contract.rs",
                 markers: &[
                     "pub fn resolve_boot_handoff",
                     "BootMilestone::TransferToRust",
@@ -377,7 +377,7 @@ fn transition_point() -> TcbTransitionPoint {
         rust_entry_symbol: "boot_rust_entry".to_string(),
         first_formal_instruction_symbol: "boot_first_rust_instruction".to_string(),
         handoff_contract_type: "BootSuccessHandoff".to_string(),
-        source_path: "kernel/src/boot/p17_boot_tcb_contract.rs".to_string(),
+        source_path: "kernel/src/boot/boot_tcb_contract.rs".to_string(),
         evidence_markers: vec![
             "resolve_boot_handoff".to_string(),
             "BootMilestone::TransferToRust".to_string(),

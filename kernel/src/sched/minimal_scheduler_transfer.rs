@@ -4,10 +4,23 @@
 use core::cmp::min;
 use core::convert::TryFrom;
 
+use crate::cap::address_space_activation::{AddressSpaceAuthority, Sv39ActivationState};
+use crate::ipc::endpoint_transfer::{
+    validate_endpoint_transfer_eligibility, validate_reply_consumption_eligibility,
+    EndpointTransferError, EndpointTransferRequest, ReplyCapabilityError, ReplyCapabilityLifecycle,
+    ReplyConsumptionRequest,
+};
+use crate::ipc::notification::{
+    validate_notification_delivery, NotificationDelivery, NotificationError,
+};
 use crate::mem::tcb_context_core::{FastpathCapabilitySlot, ThreadControlBlock, ThreadRunState};
 use crate::microkernel_contracts::scheduler_fallback::FallbackScheduleDecision;
 use crate::microkernel_contracts::scheduler_transfer::{
     BootRunnableThread, BootScheduleClaim, DirectTransferEligibility,
+};
+use crate::microkernel_contracts::user_entry::{
+    validate_user_entry_eligibility, UserEntryAddressBounds, UserEntryContext,
+    UserEntryEligibilityError,
 };
 use crate::microkernel_contracts::{CapabilityValidationError, KernelObjectId};
 use crate::sched::scheduler_fallback_core::{SchedulerError, SchedulerFallbackCore};
@@ -24,6 +37,10 @@ pub enum MinimalSchedulerTransferError {
     InitialThreadNotFound {
         thread_object_id: KernelObjectId,
     },
+    ScheduledThreadMismatch {
+        selected_thread_object_id: KernelObjectId,
+        context_thread_object_id: KernelObjectId,
+    },
     EndpointCapabilityMissing {
         thread_object_id: KernelObjectId,
     },
@@ -32,6 +49,32 @@ pub enum MinimalSchedulerTransferError {
         error: CapabilityValidationError,
     },
     Scheduler(SchedulerError),
+    UserEntryEligibilityRejected {
+        thread_object_id: KernelObjectId,
+        error: UserEntryEligibilityError,
+    },
+    ReplyCapabilityRejected {
+        thread_object_id: KernelObjectId,
+        error: ReplyCapabilityError,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mva8IpcSchedulerTransferError {
+    EndpointTransfer(EndpointTransferError),
+    UserEntry(MinimalSchedulerTransferError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mva10FaultReplySchedulerTransferError {
+    Reply(MinimalSchedulerTransferError),
+    UserEntry(MinimalSchedulerTransferError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mva11NotificationSchedulerTransferError {
+    Notification(NotificationError),
+    UserEntry(MinimalSchedulerTransferError),
 }
 
 impl From<SchedulerError> for MinimalSchedulerTransferError {
@@ -106,6 +149,90 @@ pub fn direct_transfer_eligibility(
     })
 }
 
+pub fn schedule_user_entry_eligibility(
+    thread: &ThreadControlBlock,
+    authority: AddressSpaceAuthority,
+    activation: &Sv39ActivationState,
+    context: &UserEntryContext,
+    bounds: UserEntryAddressBounds,
+) -> Result<(), MinimalSchedulerTransferError> {
+    if thread.runnable_state().is_none() {
+        return Err(MinimalSchedulerTransferError::InitialThreadNotRunnable {
+            thread_object_id: thread.thread_object_id.clone(),
+            observed_state: thread.execution.state,
+        });
+    }
+    if thread.thread_object_id != context.thread_object_id {
+        return Err(MinimalSchedulerTransferError::ScheduledThreadMismatch {
+            selected_thread_object_id: thread.thread_object_id.clone(),
+            context_thread_object_id: context.thread_object_id.clone(),
+        });
+    }
+    validate_user_entry_eligibility(authority, activation, context, bounds).map_err(|error| {
+        MinimalSchedulerTransferError::UserEntryEligibilityRejected {
+            thread_object_id: thread.thread_object_id.clone(),
+            error,
+        }
+    })
+}
+
+pub fn schedule_ipc_endpoint_user_entry_eligibility(
+    sender: &ThreadControlBlock,
+    receiver: &ThreadControlBlock,
+    endpoint_request: &EndpointTransferRequest,
+    authority: AddressSpaceAuthority,
+    activation: &Sv39ActivationState,
+    receiver_context: &UserEntryContext,
+    bounds: UserEntryAddressBounds,
+) -> Result<(), Mva8IpcSchedulerTransferError> {
+    validate_endpoint_transfer_eligibility(sender, receiver, endpoint_request)
+        .map_err(Mva8IpcSchedulerTransferError::EndpointTransfer)?;
+    schedule_user_entry_eligibility(receiver, authority, activation, receiver_context, bounds)
+        .map_err(Mva8IpcSchedulerTransferError::UserEntry)
+}
+
+pub fn schedule_fault_reply_user_entry_eligibility(
+    lifecycle: &mut ReplyCapabilityLifecycle,
+    reply_request: &ReplyConsumptionRequest,
+    target: &ThreadControlBlock,
+    authority: AddressSpaceAuthority,
+    activation: &Sv39ActivationState,
+    target_context: &UserEntryContext,
+    bounds: UserEntryAddressBounds,
+) -> Result<(), Mva10FaultReplySchedulerTransferError> {
+    validate_reply_consumption_eligibility(lifecycle, reply_request).map_err(|error| {
+        Mva10FaultReplySchedulerTransferError::Reply(
+            MinimalSchedulerTransferError::ReplyCapabilityRejected {
+                thread_object_id: target.thread_object_id.clone(),
+                error,
+            },
+        )
+    })?;
+    schedule_user_entry_eligibility(target, authority, activation, target_context, bounds)
+        .map_err(Mva10FaultReplySchedulerTransferError::UserEntry)
+}
+
+pub fn schedule_notification_user_entry_eligibility(
+    delivery: &NotificationDelivery,
+    notification_object_id: &KernelObjectId,
+    awakened_thread: &ThreadControlBlock,
+    authority: AddressSpaceAuthority,
+    activation: &Sv39ActivationState,
+    awakened_context: &UserEntryContext,
+    bounds: UserEntryAddressBounds,
+) -> Result<(), Mva11NotificationSchedulerTransferError> {
+    validate_notification_delivery(delivery, notification_object_id, awakened_thread)
+        .map_err(Mva11NotificationSchedulerTransferError::Notification)?;
+    schedule_user_entry_eligibility(
+        awakened_thread,
+        authority,
+        activation,
+        awakened_context,
+        bounds,
+    )
+    .map_err(Mva11NotificationSchedulerTransferError::UserEntry)
+}
+
 fn validate_direct_transfer_capability(
     thread: &ThreadControlBlock,
     current_epoch: u64,
@@ -152,13 +279,28 @@ pub fn find_initial_thread<'a>(
 mod tests {
     use super::{
         boot_schedule_claim, count_runnable_threads, direct_transfer_eligibility,
-        schedule_boot_thread,
+        schedule_boot_thread, schedule_fault_reply_user_entry_eligibility,
+        schedule_ipc_endpoint_user_entry_eligibility, schedule_notification_user_entry_eligibility,
+        schedule_user_entry_eligibility,
     };
+    use crate::cap::address_space_activation::{
+        AddressSpaceAuthority, AddressSpaceId, Sv39ActivationState, Sv39Asid, Sv39RootPpn,
+        Sv39Satp, SV39_SATP_MODE,
+    };
+    use crate::cap::page_grant::WardId;
+    use crate::ipc::endpoint_transfer::{
+        EndpointAuthority, EndpointTransferError, EndpointTransferRequest, ReplyCapabilityError,
+        ReplyCapabilityLifecycle, ReplyConsumptionRequest,
+    };
+    use crate::ipc::notification::NotificationDelivery;
     use crate::mem::tcb_context_core::{
         FastpathCapability, FastpathCapabilitySlot, ThreadControlBlock,
     };
     use crate::microkernel_contracts::scheduler_fallback::FallbackScheduleReason;
     use crate::microkernel_contracts::scheduler_transfer::RunnableThreadState;
+    use crate::microkernel_contracts::user_entry::{
+        UserEntryAddressBounds, UserEntryContext, UserEntryEligibilityError, SSTATUS_SPIE_BIT,
+    };
     use crate::microkernel_contracts::{
         parse_capability_id, parse_kernel_object_id, parse_thread_name, CapabilityRights,
         CapabilityValidationError, InitialThreadDescriptor,
@@ -247,6 +389,372 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mva7_scheduler_transfer_cannot_bypass_activation_preconditions() {
+        let selected = thread("init", "tcb-mva7-sched", 7, 4);
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let mut activation = Sv39ActivationState::new();
+        assert!(activation
+            .switch_address_space(AddressSpaceAuthority::for_ward(WardId(2)), target, satp)
+            .is_ok());
+        let context = user_context(&selected, target, satp);
+
+        assert_eq!(
+            schedule_user_entry_eligibility(
+                &selected,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &context,
+                user_bounds()
+            ),
+            Err(
+                super::MinimalSchedulerTransferError::UserEntryEligibilityRejected {
+                    thread_object_id: kernel_object_id("tcb-mva7-sched"),
+                    error: UserEntryEligibilityError::FlushRequired,
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn mva7_scheduler_accepts_matching_activated_observed_flush_context() {
+        let selected = thread("init", "tcb-mva7-sched-ok", 7, 4);
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let mut activation = Sv39ActivationState::new();
+        assert!(activation
+            .switch_address_space(AddressSpaceAuthority::for_ward(WardId(2)), target, satp)
+            .is_ok());
+        assert!(activation.observe_sfence_vma(target).is_ok());
+
+        assert_eq!(
+            schedule_user_entry_eligibility(
+                &selected,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&selected, target, satp),
+                user_bounds()
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn mva8_ipc_scheduler_handoff_cannot_bypass_missing_observed_flush() {
+        let endpoint = kernel_object_id("endpoint-mva8-sched");
+        let mut sender = thread("sender", "tcb-mva8-sender-sched", 7, 4);
+        let mut receiver = thread("receiver", "tcb-mva8-receiver-sched", 7, 4);
+        bind_endpoint_capability_for(&mut sender, "sender-mva8-sched-cap", &endpoint);
+        bind_endpoint_capability_for(&mut receiver, "receiver-mva8-sched-cap", &endpoint);
+        sender.set_running();
+        receiver.wait_on_receive(&endpoint);
+        receiver.set_running();
+
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let mut activation = Sv39ActivationState::new();
+        assert!(activation
+            .switch_address_space(AddressSpaceAuthority::for_ward(WardId(2)), target, satp)
+            .is_ok());
+        let context = user_context(&receiver, target, satp);
+
+        assert_eq!(
+            schedule_ipc_endpoint_user_entry_eligibility(
+                &sender,
+                &receiver,
+                &endpoint_request(endpoint, WardId(2), WardId(2), 1, 0),
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &context,
+                user_bounds()
+            ),
+            Err(super::Mva8IpcSchedulerTransferError::UserEntry(
+                super::MinimalSchedulerTransferError::UserEntryEligibilityRejected {
+                    thread_object_id: kernel_object_id("tcb-mva8-receiver-sched"),
+                    error: UserEntryEligibilityError::FlushRequired,
+                }
+            ))
+        );
+    }
+
+    #[test]
+    fn mva8_ipc_scheduler_handoff_accepts_matching_ward_active_address_space() {
+        let endpoint = kernel_object_id("endpoint-mva8-sched-ok");
+        let mut sender = thread("sender", "tcb-mva8-sender-sched-ok", 7, 4);
+        let mut receiver = thread("receiver", "tcb-mva8-receiver-sched-ok", 7, 4);
+        bind_endpoint_capability_for(&mut sender, "sender-mva8-sched-ok-cap", &endpoint);
+        bind_endpoint_capability_for(&mut receiver, "receiver-mva8-sched-ok-cap", &endpoint);
+        sender.set_running();
+        receiver.wait_on_receive(&endpoint);
+        receiver.set_running();
+
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let mut activation = Sv39ActivationState::new();
+        assert!(activation
+            .switch_address_space(AddressSpaceAuthority::for_ward(WardId(2)), target, satp)
+            .is_ok());
+        assert!(activation.observe_sfence_vma(target).is_ok());
+
+        assert_eq!(
+            schedule_ipc_endpoint_user_entry_eligibility(
+                &sender,
+                &receiver,
+                &endpoint_request(endpoint, WardId(2), WardId(2), 1, 0),
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&receiver, target, satp),
+                user_bounds()
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn mva8_ipc_scheduler_handoff_rejects_endpoint_before_user_entry_gate() {
+        let endpoint = kernel_object_id("endpoint-mva8-sched-cross-ward");
+        let mut sender = thread("sender", "tcb-mva8-sender-cross", 7, 4);
+        let mut receiver = thread("receiver", "tcb-mva8-receiver-cross", 7, 4);
+        bind_endpoint_capability_for(&mut sender, "sender-mva8-cross-cap", &endpoint);
+        bind_endpoint_capability_for(&mut receiver, "receiver-mva8-cross-cap", &endpoint);
+        sender.set_running();
+        receiver.wait_on_receive(&endpoint);
+
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let activation = activated_and_flushed(target, satp);
+
+        assert!(matches!(
+            schedule_ipc_endpoint_user_entry_eligibility(
+                &sender,
+                &receiver,
+                &endpoint_request(endpoint, WardId(2), WardId(3), 1, 0),
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&receiver, target, satp),
+                user_bounds()
+            ),
+            Err(super::Mva8IpcSchedulerTransferError::EndpointTransfer(
+                EndpointTransferError::CrossWardEndpointAuthorityMismatch { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn mva9_scheduler_handoff_cannot_bypass_propagated_endpoint_revocation() {
+        let endpoint = kernel_object_id("endpoint-mva9-sched-revoked");
+        let mut sender = thread("sender", "tcb-mva9-sender-revoked", 7, 4);
+        let mut receiver = thread("receiver", "tcb-mva9-receiver-live", 7, 4);
+        bind_revoked_endpoint_capability_for(&mut sender, "sender-mva9-revoked-cap", &endpoint);
+        bind_endpoint_capability_for(&mut receiver, "receiver-mva9-live-cap", &endpoint);
+        sender.set_running();
+        receiver.wait_on_receive(&endpoint);
+        receiver.set_running();
+
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let activation = activated_and_flushed(target, satp);
+
+        assert!(matches!(
+            schedule_ipc_endpoint_user_entry_eligibility(
+                &sender,
+                &receiver,
+                &endpoint_request(endpoint, WardId(2), WardId(2), 1, 0),
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&receiver, target, satp),
+                user_bounds()
+            ),
+            Err(super::Mva8IpcSchedulerTransferError::EndpointTransfer(
+                EndpointTransferError::EndpointCapabilityInvalid { .. }
+            ))
+        ));
+    }
+
+    #[test]
+    fn mva10_scheduler_reply_handoff_rejects_reply_before_user_entry() {
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let activation = activated_and_flushed(target, satp);
+        let thread = thread("faulted", "tcb-mva10-reply-target", 7, 4);
+        let mut lifecycle = reply_lifecycle("reply-cap-mva10-sched", "tcb-mva10-reply-target", 2);
+        let request = reply_request(&lifecycle, WardId(2), WardId(2), 3);
+
+        assert!(matches!(
+            schedule_fault_reply_user_entry_eligibility(
+                &mut lifecycle,
+                &request,
+                &thread,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&thread, target, satp),
+                user_bounds()
+            ),
+            Err(super::Mva10FaultReplySchedulerTransferError::Reply(
+                super::MinimalSchedulerTransferError::ReplyCapabilityRejected {
+                    error: ReplyCapabilityError::ReplyCapabilityInvalid {
+                        error: CapabilityValidationError::CapabilityExpired { .. }
+                    },
+                    ..
+                }
+            ))
+        ));
+    }
+
+    #[test]
+    fn mva10_scheduler_reply_handoff_cannot_bypass_mva7_preconditions() {
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let mut activation = Sv39ActivationState::new();
+        assert!(activation
+            .switch_address_space(AddressSpaceAuthority::for_ward(WardId(2)), target, satp)
+            .is_ok());
+        let thread = thread("faulted", "tcb-mva10-reply-target-mva7", 7, 4);
+        let mut lifecycle = reply_lifecycle(
+            "reply-cap-mva10-sched-mva7",
+            "tcb-mva10-reply-target-mva7",
+            3,
+        );
+        let request = reply_request(&lifecycle, WardId(2), WardId(2), 3);
+
+        assert!(matches!(
+            schedule_fault_reply_user_entry_eligibility(
+                &mut lifecycle,
+                &request,
+                &thread,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&thread, target, satp),
+                user_bounds()
+            ),
+            Err(super::Mva10FaultReplySchedulerTransferError::UserEntry(
+                super::MinimalSchedulerTransferError::UserEntryEligibilityRejected {
+                    error: UserEntryEligibilityError::FlushRequired,
+                    ..
+                }
+            ))
+        ));
+    }
+
+    #[test]
+    fn mva11_notification_handoff_cannot_bypass_mva7_user_entry() {
+        let notification = kernel_object_id("notification-mva11-user-entry");
+        let awakened = thread("awakened", "tcb-mva11-notify-awakened", 7, 4);
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let mut activation = Sv39ActivationState::new();
+        assert!(activation
+            .switch_address_space(AddressSpaceAuthority::for_ward(WardId(2)), target, satp)
+            .is_ok());
+
+        assert!(matches!(
+            schedule_notification_user_entry_eligibility(
+                &notification_delivery(&notification, &awakened, WardId(2)),
+                &notification,
+                &awakened,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&awakened, target, satp),
+                user_bounds()
+            ),
+            Err(super::Mva11NotificationSchedulerTransferError::UserEntry(
+                super::MinimalSchedulerTransferError::UserEntryEligibilityRejected {
+                    error: UserEntryEligibilityError::FlushRequired,
+                    ..
+                }
+            ))
+        ));
+    }
+
+    #[test]
+    fn mva11_notification_handoff_accepts_after_mva7_preconditions() {
+        let notification = kernel_object_id("notification-mva11-ok");
+        let awakened = thread("awakened", "tcb-mva11-notify-ok", 7, 4);
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let activation = activated_and_flushed(target, satp);
+
+        assert_eq!(
+            schedule_notification_user_entry_eligibility(
+                &notification_delivery(&notification, &awakened, WardId(2)),
+                &notification,
+                &awakened,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&awakened, target, satp),
+                user_bounds()
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn mva11_notification_handoff_rejects_wrong_notification_before_user_entry() {
+        let notification = kernel_object_id("notification-mva11-object");
+        let wrong_notification = kernel_object_id("notification-mva11-wrong");
+        let awakened = thread("awakened", "tcb-mva11-notify-wrong", 7, 4);
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let activation = activated_and_flushed(target, satp);
+
+        assert!(matches!(
+            schedule_notification_user_entry_eligibility(
+                &notification_delivery(&notification, &awakened, WardId(2)),
+                &wrong_notification,
+                &awakened,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&awakened, target, satp),
+                user_bounds()
+            ),
+            Err(super::Mva11NotificationSchedulerTransferError::Notification(_))
+        ));
+    }
+
+    #[test]
+    fn mva11_notification_handoff_does_not_consume_reply_capability() {
+        let notification = kernel_object_id("notification-mva11-no-reply");
+        let awakened = thread("awakened", "tcb-mva11-no-reply", 7, 4);
+        let satp = fixed_satp();
+        let target = AddressSpaceId::new(WardId(2), satp.asid());
+        let activation = activated_and_flushed(target, satp);
+        let mut lifecycle = reply_lifecycle("reply-cap-mva11-unrelated", "tcb-mva11-no-reply", 2);
+        let request = reply_request(&lifecycle, WardId(2), WardId(2), 3);
+
+        assert_eq!(
+            schedule_notification_user_entry_eligibility(
+                &notification_delivery(&notification, &awakened, WardId(2)),
+                &notification,
+                &awakened,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&awakened, target, satp),
+                user_bounds()
+            ),
+            Ok(())
+        );
+        assert!(matches!(
+            schedule_fault_reply_user_entry_eligibility(
+                &mut lifecycle,
+                &request,
+                &awakened,
+                AddressSpaceAuthority::for_ward(WardId(2)),
+                &activation,
+                &user_context(&awakened, target, satp),
+                user_bounds()
+            ),
+            Err(super::Mva10FaultReplySchedulerTransferError::Reply(
+                super::MinimalSchedulerTransferError::ReplyCapabilityRejected {
+                    error: ReplyCapabilityError::ReplyCapabilityInvalid {
+                        error: CapabilityValidationError::CapabilityExpired { .. }
+                    },
+                    ..
+                }
+            ))
+        ));
+    }
+
     fn thread(
         name: &str,
         thread_object_id: &str,
@@ -280,6 +788,40 @@ mod tests {
         bind_endpoint_capability_at_epoch(thread, capability_name, 0);
     }
 
+    fn bind_endpoint_capability_for(
+        thread: &mut ThreadControlBlock,
+        capability_name: &str,
+        endpoint: &crate::microkernel_contracts::KernelObjectId,
+    ) {
+        thread.bind_fastpath_capability(
+            FastpathCapabilitySlot::IpcEndpoint,
+            FastpathCapability {
+                capability_id: capability_id(capability_name),
+                target_object_id: endpoint.clone(),
+                rights: CapabilityRights::read_write(),
+                issued_epoch: 0,
+                revoked_at_epoch: None,
+            },
+        );
+    }
+
+    fn bind_revoked_endpoint_capability_for(
+        thread: &mut ThreadControlBlock,
+        capability_name: &str,
+        endpoint: &crate::microkernel_contracts::KernelObjectId,
+    ) {
+        thread.bind_fastpath_capability(
+            FastpathCapabilitySlot::IpcEndpoint,
+            FastpathCapability {
+                capability_id: capability_id(capability_name),
+                target_object_id: endpoint.clone(),
+                rights: CapabilityRights::read_write(),
+                issued_epoch: 0,
+                revoked_at_epoch: Some(0),
+            },
+        );
+    }
+
     fn bind_endpoint_capability_at_epoch(
         thread: &mut ThreadControlBlock,
         capability_name: &str,
@@ -308,6 +850,129 @@ mod tests {
         match parse_thread_name(value) {
             Ok(value) => value,
             Err(error) => panic!("thread name should parse: {error:?}"),
+        }
+    }
+
+    fn user_context(
+        thread: &ThreadControlBlock,
+        address_space: AddressSpaceId,
+        satp: Sv39Satp,
+    ) -> UserEntryContext {
+        UserEntryContext {
+            ward: address_space.ward,
+            thread_object_id: thread.thread_object_id.clone(),
+            address_space,
+            pc: 0x4000,
+            sp: 0x5000,
+            sstatus: SSTATUS_SPIE_BIT,
+            satp: satp.raw() as usize,
+        }
+    }
+
+    fn user_bounds() -> UserEntryAddressBounds {
+        UserEntryAddressBounds {
+            user_low: 0x4000,
+            user_high: 0x6000,
+            kernel_base: 0xffff_ffc0_0000_0000,
+        }
+    }
+
+    fn endpoint_request(
+        endpoint_object_id: crate::microkernel_contracts::KernelObjectId,
+        sender_ward: WardId,
+        receiver_ward: WardId,
+        message_word_count: u8,
+        current_epoch: u64,
+    ) -> EndpointTransferRequest {
+        EndpointTransferRequest {
+            authority: EndpointAuthority {
+                ward: sender_ward,
+                endpoint_object_id: endpoint_object_id.clone(),
+            },
+            endpoint_object_id,
+            sender_ward,
+            receiver_ward,
+            message_word_count,
+            current_epoch,
+            requested_donated_ticks: 2,
+        }
+    }
+
+    fn reply_lifecycle(
+        capability_name: &str,
+        reply_object_id: &str,
+        issued_epoch: u64,
+    ) -> ReplyCapabilityLifecycle {
+        ReplyCapabilityLifecycle {
+            reply_capability_id: capability_id(capability_name),
+            reply_object_id: kernel_object_id(reply_object_id),
+            faulted_thread_id: kernel_object_id(reply_object_id),
+            handler_thread_id: kernel_object_id("tcb-mva10-reply-handler"),
+            faulted_ward: WardId(2),
+            handler_ward: WardId(2),
+            issued_epoch,
+            revoked_at_epoch: None,
+            consumed: false,
+        }
+    }
+
+    fn reply_request(
+        lifecycle: &ReplyCapabilityLifecycle,
+        faulted_ward: WardId,
+        handler_ward: WardId,
+        current_epoch: u64,
+    ) -> ReplyConsumptionRequest {
+        ReplyConsumptionRequest {
+            authority: EndpointAuthority {
+                ward: faulted_ward,
+                endpoint_object_id: lifecycle.reply_object_id.clone(),
+            },
+            reply_object_id: lifecycle.reply_object_id.clone(),
+            faulted_thread_id: lifecycle.faulted_thread_id.clone(),
+            handler_thread_id: lifecycle.handler_thread_id.clone(),
+            faulted_ward,
+            handler_ward,
+            current_epoch,
+        }
+    }
+
+    fn notification_delivery(
+        notification_object_id: &crate::microkernel_contracts::KernelObjectId,
+        awakened: &ThreadControlBlock,
+        waiter_ward: WardId,
+    ) -> NotificationDelivery {
+        NotificationDelivery {
+            notification_object_id: notification_object_id.clone(),
+            signaler_thread_id: kernel_object_id("tcb-mva11-notify-signaler"),
+            waiter_thread_id: awakened.thread_object_id.clone(),
+            waiter_ward,
+        }
+    }
+
+    fn activated_and_flushed(target: AddressSpaceId, satp: Sv39Satp) -> Sv39ActivationState {
+        let mut activation = Sv39ActivationState::new();
+        assert!(activation
+            .switch_address_space(AddressSpaceAuthority::for_ward(target.ward), target, satp)
+            .is_ok());
+        assert!(activation.observe_sfence_vma(target).is_ok());
+        activation
+    }
+
+    fn fixed_satp() -> Sv39Satp {
+        let root = match Sv39RootPpn::new(2) {
+            Ok(root) => root,
+            Err(error) => panic!("fixed root PPN must be valid: {error:?}"),
+        };
+        match Sv39Satp::from_fields(SV39_SATP_MODE, fixed_asid(), root) {
+            Ok(satp) => satp,
+            Err(error) => panic!("fixed SATP must be valid: {error:?}"),
+        }
+    }
+
+    fn fixed_asid() -> Sv39Asid {
+        match Sv39Asid::new(2) {
+            Ok(asid) => asid,
+            Err(error) => panic!("fixed ASID must be valid: {error:?}"),
         }
     }
 }

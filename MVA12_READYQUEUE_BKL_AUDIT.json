@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "slice": "MVA12_READYQUEUE_BKL_BINDING",
+  "status": "PASS",
+  "bounded_claims": [
+    "ready-queue enqueue requires explicit Big Kernel Lock authority",
+    "ready-queue dequeue requires explicit Big Kernel Lock authority",
+    "ready-queue capacity is bounded",
+    "MVA11 notification wakeup enqueues the delivered same-Ward waiter under BKL",
+    "cross-Ward notification wakeup without authority fails closed",
+    "MVA9 revoked or stale capability prevents notification-to-ready mutation",
+    "ready-queue mutation does not bypass MVA7 user-entry preconditions",
+    "ready-queue mutation does not consume or synthesize MVA10 reply/fault capabilities"
+  ],
+  "nonclaims": [
+    "not seL4 equivalence",
+    "not full scheduler correctness",
+    "not timing proof",
+    "not hardware proof",
+    "not production readiness"
+  ],
+  "artifacts": [
+    "kernel/src/sched/ready_queue_bkl.rs",
+    "kernel/src/sched/mod.rs",
+    "contracts/kani_rust_safety_harnesses.rs",
+    "kani_rust_safety_harnesses/src/lib.rs",
+    "coq_abstract_spec_obligations/proof/Mva12ReadyQueueBklRefinement.v",
+    "coq_abstract_spec_obligations/_CoqProject",
+    "RELEASE_MANIFEST.md",
+    "RELEASE_EVIDENCE.md",
+    "VERIFY.md",
+    "MVA12_READYQUEUE_BKL_AUDIT.md",
+    "MVA12_READYQUEUE_BKL_AUDIT.json"
+  ],
+  "manifest_binding_status": "bound in RELEASE_MANIFEST.md, RELEASE_EVIDENCE.md, and VERIFY.md",
+  "verification": [
+    {"command": "cargo test -p kernel ready_queue_bkl -- --nocapture", "result": "PASS: 9 passed"},
+    {"command": "cargo test -p kani_rust_safety_harnesses mva12 -- --nocapture", "result": "PASS: 1 passed"},
+    {"command": "cargo test -p kani_rust_safety_harnesses harness_manifest_covers_required_obligations -- --nocapture", "result": "PASS: descriptor count 71"},
+    {"command": "make -f Makefile.coq proof/Mva12ReadyQueueBklRefinement.vo", "result": "PASS"},
+    {"command": "make -f Makefile.coq", "result": "PASS"},
+    {"command": "cargo fmt --all --check", "result": "PASS after cargo fmt --all formatted touched Rust files"},
+    {"command": "cargo test -p kernel notification -- --nocapture", "result": "PASS: 13 passed"},
+    {"command": "cargo test -p kernel minimal_scheduler_transfer -- --nocapture", "result": "PASS: 16 passed"},
+    {"command": "cargo test -p kernel mva10 -- --nocapture", "result": "PASS: 6 passed"},
+    {"command": "cargo test -p kernel endpoint_transfer -- --nocapture", "result": "PASS: 12 passed"},
+    {"command": "targeted cargo kani MVA12 harnesses", "result": "PASS: 8 successful harnesses"},
+    {"command": "cargo test --workspace", "result": "FAIL: default-thread run hit non-MVA12 deferred IPI ordering-sensitive test"},
+    {"command": "cargo test -p kernel smp::deferred_ipi::tests::unknown_pending_bits_are_restored_for_later_fail_stop_handling -- --nocapture", "result": "PASS: isolated rerun passed"},
+    {"command": "cargo test --workspace -- --test-threads=1", "result": "PASS: serialized workspace run passed"},
+    {"command": "scripts/run_qemu_virt_docker.sh > mva12_qemu_smoke.log 2>&1", "result": "PASS: BOOT OK and terminal success observed"}
+  ],
+  "qemu_status": "PASS",
+  "workspace_default_thread_note": "One default-thread cargo test --workspace run failed smp::deferred_ipi::tests::unknown_pending_bits_are_restored_for_later_fail_stop_handling; isolated and serialized reruns passed.",
+  "next_milestone": "Investigate and isolate SMP deferred IPI test shared-state/order sensitivity."
+}

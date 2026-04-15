@@ -4,15 +4,16 @@ use crate::ipc::invocation_slowpath::{
     CapabilityAddress, CapabilitySlotRecord, CapabilitySpace, SlowpathError,
 };
 use crate::microkernel_contracts::{
-    parse_capability_id, CapabilityRevocationRecord, CapabilityValidationError,
-    EpochAdvanceOutcome, KernelCapability, KernelHaltReason, KernelMutationError, KernelObjectKind,
-    KernelRuntimeAlert, RevocationCompletionOutcome, RevocationEpochSnapshot,
-    RevocationOrderingState, SlowpathCapabilityCheck, SlowpathCapabilityContext,
-    SlowpathCapabilityError, SlowpathCapabilityOperation,
+    parse_capability_id, CapabilityDerivationLink, CapabilityId, CapabilityRevocationRecord,
+    CapabilityValidationError, EpochAdvanceOutcome, KernelCapability, KernelHaltReason,
+    KernelMutationError, KernelObjectKind, KernelRuntimeAlert, RevocationCompletionOutcome,
+    RevocationEpochSnapshot, RevocationOrderingState, SlowpathCapabilityCheck,
+    SlowpathCapabilityContext, SlowpathCapabilityError, SlowpathCapabilityOperation,
 };
 use heapless::Vec;
 
 pub const MAX_CAPABILITIES: usize = 64;
+pub const MAX_CAPABILITY_DERIVATION_DEPTH: u8 = 4;
 pub const GLOBAL_EPOCH_SATURATION_WARNING_WINDOW: u64 = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +40,27 @@ impl From<SlowpathCapabilityError> for SlowpathCapabilityResolutionError {
     }
 }
 
+fn map_validation_to_mutation(error: CapabilityValidationError) -> KernelMutationError {
+    match error {
+        CapabilityValidationError::KernelHalted(reason) => {
+            KernelMutationError::KernelHalted(reason)
+        }
+        CapabilityValidationError::UnknownCapability { capability_id }
+        | CapabilityValidationError::CapabilityRevoked {
+            capability_id,
+            revoked_at_epoch: _,
+        }
+        | CapabilityValidationError::CapabilityExpired {
+            capability_id,
+            capability_epoch: _,
+            current_epoch: _,
+        } => KernelMutationError::UnknownCapability { capability_id },
+        CapabilityValidationError::CapabilityIdInvalid(error) => {
+            KernelMutationError::CapabilityIdInvalid(error)
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RevocationEpochKernel<const CAPACITY: usize = MAX_CAPABILITIES> {
     current_epoch: u64,
@@ -46,6 +68,7 @@ pub struct RevocationEpochKernel<const CAPACITY: usize = MAX_CAPABILITIES> {
     revocation_ordering: RevocationOrderingState,
     capabilities: Vec<KernelCapability, CAPACITY>,
     revocation_log: Vec<CapabilityRevocationRecord, CAPACITY>,
+    derivation_links: Vec<CapabilityDerivationLink, CAPACITY>,
 }
 
 impl<const CAPACITY: usize> Default for RevocationEpochKernel<CAPACITY> {
@@ -56,6 +79,7 @@ impl<const CAPACITY: usize> Default for RevocationEpochKernel<CAPACITY> {
             revocation_ordering: RevocationOrderingState::Idle,
             capabilities: Vec::new(),
             revocation_log: Vec::new(),
+            derivation_links: Vec::new(),
         }
     }
 }
@@ -74,6 +98,7 @@ impl<const CAPACITY: usize> RevocationEpochKernel<CAPACITY> {
             revocation_ordering: RevocationOrderingState::Idle,
             capabilities: Vec::new(),
             revocation_log: Vec::new(),
+            derivation_links: Vec::new(),
         }
     }
 
@@ -95,6 +120,11 @@ impl<const CAPACITY: usize> RevocationEpochKernel<CAPACITY> {
     #[must_use]
     pub fn revocation_log(&self) -> &[CapabilityRevocationRecord] {
         self.revocation_log.as_slice()
+    }
+
+    #[must_use]
+    pub fn derivation_links(&self) -> &[CapabilityDerivationLink] {
+        self.derivation_links.as_slice()
     }
 
     #[must_use]
@@ -139,6 +169,59 @@ impl<const CAPACITY: usize> RevocationEpochKernel<CAPACITY> {
         self.validate_capability_id(&capability_id)
     }
 
+    pub fn derive_capability(
+        &mut self,
+        parent_capability_id: &str,
+        child_capability_id: &str,
+    ) -> Result<KernelCapability, KernelMutationError> {
+        self.ensure_mutations_allowed_and_idle()?;
+
+        let parent_capability_id = parse_capability_id(parent_capability_id)
+            .map_err(KernelMutationError::CapabilityIdInvalid)?;
+        let child_capability_id = parse_capability_id(child_capability_id)
+            .map_err(KernelMutationError::CapabilityIdInvalid)?;
+        if parent_capability_id == child_capability_id {
+            return Err(KernelMutationError::DerivationCycle {
+                capability_id: parent_capability_id,
+            });
+        }
+        if self.find_capability(&child_capability_id).is_some() {
+            return Err(KernelMutationError::CapabilityAlreadyExists {
+                capability_id: child_capability_id,
+            });
+        }
+        self.validate_capability_id(&parent_capability_id)
+            .map_err(map_validation_to_mutation)?;
+
+        let depth = self.child_derivation_depth(&parent_capability_id)?;
+        if self.derivation_links.iter().any(|link| {
+            link.parent_capability_id == parent_capability_id
+                && link.child_capability_id == child_capability_id
+        }) {
+            return Err(KernelMutationError::DuplicateDerivation {
+                parent_capability_id,
+                child_capability_id,
+            });
+        }
+
+        let capability = KernelCapability {
+            id: child_capability_id.clone(),
+            issued_epoch: self.current_epoch,
+            revoked_at_epoch: None,
+        };
+        self.capabilities
+            .push(capability.clone())
+            .map_err(|_| KernelMutationError::CapacityExceeded { capacity: CAPACITY })?;
+        self.derivation_links
+            .push(CapabilityDerivationLink {
+                parent_capability_id,
+                child_capability_id,
+                depth,
+            })
+            .map_err(|_| KernelMutationError::CapacityExceeded { capacity: CAPACITY })?;
+        Ok(capability)
+    }
+
     pub fn validate_revocation_hook(
         &self,
         capability_id: &str,
@@ -177,28 +260,8 @@ impl<const CAPACITY: usize> RevocationEpochKernel<CAPACITY> {
 
         let capability_id =
             parse_capability_id(capability_id).map_err(KernelMutationError::CapabilityIdInvalid)?;
-        let current_epoch = self.current_epoch;
-        let capability = self.find_capability_mut(&capability_id).ok_or_else(|| {
-            KernelMutationError::UnknownCapability {
-                capability_id: capability_id.clone(),
-            }
-        })?;
-
-        if let Some(revoked_at_epoch) = capability.revoked_at_epoch {
-            return Ok(CapabilityRevocationRecord {
-                capability_id,
-                revoked_at_epoch,
-            });
-        }
-
-        capability.revoked_at_epoch = Some(current_epoch);
-        let record = CapabilityRevocationRecord {
-            capability_id,
-            revoked_at_epoch: current_epoch,
-        };
-        self.revocation_log
-            .push(record.clone())
-            .map_err(|_| KernelMutationError::CapacityExceeded { capacity: CAPACITY })?;
+        let record = self.revoke_capability_id(&capability_id)?;
+        self.propagate_revocation_from(&capability_id)?;
         Ok(record)
     }
 
@@ -314,7 +377,7 @@ impl<const CAPACITY: usize> RevocationEpochKernel<CAPACITY> {
 
     fn validate_capability_id(
         &self,
-        capability_id: &crate::microkernel_contracts::CapabilityId,
+        capability_id: &CapabilityId,
     ) -> Result<&KernelCapability, CapabilityValidationError> {
         self.ensure_runtime_allowed()?;
 
@@ -342,10 +405,7 @@ impl<const CAPACITY: usize> RevocationEpochKernel<CAPACITY> {
         Ok(capability)
     }
 
-    fn find_capability(
-        &self,
-        capability_id: &crate::microkernel_contracts::CapabilityId,
-    ) -> Option<&KernelCapability> {
+    fn find_capability(&self, capability_id: &CapabilityId) -> Option<&KernelCapability> {
         self.capabilities
             .iter()
             .find(|capability| capability.id == *capability_id)
@@ -353,11 +413,99 @@ impl<const CAPACITY: usize> RevocationEpochKernel<CAPACITY> {
 
     fn find_capability_mut(
         &mut self,
-        capability_id: &crate::microkernel_contracts::CapabilityId,
+        capability_id: &CapabilityId,
     ) -> Option<&mut KernelCapability> {
         self.capabilities
             .iter_mut()
             .find(|capability| capability.id == *capability_id)
+    }
+
+    fn child_derivation_depth(
+        &self,
+        parent_capability_id: &CapabilityId,
+    ) -> Result<u8, KernelMutationError> {
+        let parent_depth = self
+            .derivation_links
+            .iter()
+            .filter(|link| link.child_capability_id == *parent_capability_id)
+            .map(|link| link.depth)
+            .max()
+            .unwrap_or(0);
+        if parent_depth >= MAX_CAPABILITY_DERIVATION_DEPTH {
+            return Err(KernelMutationError::DerivationDepthExceeded {
+                parent_capability_id: parent_capability_id.clone(),
+                requested_depth: MAX_CAPABILITY_DERIVATION_DEPTH + 1,
+                max_depth: MAX_CAPABILITY_DERIVATION_DEPTH,
+            });
+        }
+        let requested_depth = parent_depth + 1;
+        Ok(requested_depth)
+    }
+
+    fn revoke_capability_id(
+        &mut self,
+        capability_id: &CapabilityId,
+    ) -> Result<CapabilityRevocationRecord, KernelMutationError> {
+        let current_epoch = self.current_epoch;
+        let capability = self.find_capability_mut(capability_id).ok_or_else(|| {
+            KernelMutationError::UnknownCapability {
+                capability_id: capability_id.clone(),
+            }
+        })?;
+
+        if let Some(revoked_at_epoch) = capability.revoked_at_epoch {
+            return Ok(CapabilityRevocationRecord {
+                capability_id: capability_id.clone(),
+                revoked_at_epoch,
+            });
+        }
+
+        capability.revoked_at_epoch = Some(current_epoch);
+        let record = CapabilityRevocationRecord {
+            capability_id: capability_id.clone(),
+            revoked_at_epoch: current_epoch,
+        };
+        self.revocation_log
+            .push(record.clone())
+            .map_err(|_| KernelMutationError::CapacityExceeded { capacity: CAPACITY })?;
+        Ok(record)
+    }
+
+    fn propagate_revocation_from(
+        &mut self,
+        root_capability_id: &CapabilityId,
+    ) -> Result<(), KernelMutationError> {
+        for _ in 0..MAX_CAPABILITY_DERIVATION_DEPTH {
+            let mut progressed = false;
+            let links = self.derivation_links.clone();
+            for link in links.iter() {
+                let parent_revoked = self
+                    .find_capability(&link.parent_capability_id)
+                    .and_then(|capability| capability.revoked_at_epoch)
+                    .is_some();
+                let child_live = self
+                    .find_capability(&link.child_capability_id)
+                    .map(|capability| capability.revoked_at_epoch.is_none())
+                    .unwrap_or(false);
+                if parent_revoked && child_live {
+                    self.revoke_capability_id(&link.child_capability_id)?;
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                return Ok(());
+            }
+        }
+
+        if self
+            .derivation_links
+            .iter()
+            .any(|link| link.parent_capability_id == *root_capability_id)
+        {
+            Ok(())
+        } else {
+            Ok(())
+        }
     }
 
     fn ensure_mutations_allowed(&self) -> Result<(), KernelMutationError> {
@@ -600,6 +748,76 @@ mod tests {
             SlowpathCapabilityError::Validation(CapabilityValidationError::CapabilityRevoked {
                 capability_id: capability_id("retype-target"),
                 revoked_at_epoch: 7,
+            })
+        );
+    }
+
+    #[test]
+    fn mva9_parent_revocation_invalidates_bounded_child() {
+        let mut kernel: RevocationEpochKernel = RevocationEpochKernel::new_at_epoch(9);
+        assert!(kernel.issue_capability("parent-cap").is_ok());
+        let child = match kernel.derive_capability("parent-cap", "child-cap") {
+            Ok(child) => child,
+            Err(error) => panic!("child derivation should succeed: {error:?}"),
+        };
+        assert_eq!(child.id, capability_id("child-cap"));
+        assert_eq!(kernel.derivation_links().len(), 1);
+
+        let record = match kernel.revoke_capability("parent-cap") {
+            Ok(record) => record,
+            Err(error) => panic!("parent revocation should propagate: {error:?}"),
+        };
+
+        assert_eq!(
+            record,
+            CapabilityRevocationRecord {
+                capability_id: capability_id("parent-cap"),
+                revoked_at_epoch: 9,
+            }
+        );
+        assert_eq!(kernel.revocation_log().len(), 2);
+        assert_eq!(
+            kernel.validate_capability("child-cap"),
+            Err(CapabilityValidationError::CapabilityRevoked {
+                capability_id: capability_id("child-cap"),
+                revoked_at_epoch: 9,
+            })
+        );
+    }
+
+    #[test]
+    fn mva9_double_revocation_is_idempotent_and_keeps_child_revoked() {
+        let mut kernel: RevocationEpochKernel = RevocationEpochKernel::new_at_epoch(3);
+        assert!(kernel.issue_capability("parent-cap").is_ok());
+        assert!(kernel.derive_capability("parent-cap", "child-cap").is_ok());
+
+        let first = kernel.revoke_capability("parent-cap").unwrap();
+        let log_len = kernel.revocation_log().len();
+        let second = kernel.revoke_capability("parent-cap").unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(kernel.revocation_log().len(), log_len);
+        assert!(matches!(
+            kernel.validate_capability("child-cap"),
+            Err(CapabilityValidationError::CapabilityRevoked { .. })
+        ));
+    }
+
+    #[test]
+    fn mva9_derivation_depth_bound_prevents_unbounded_traversal() {
+        let mut kernel: RevocationEpochKernel = RevocationEpochKernel::new();
+        assert!(kernel.issue_capability("cap-0").is_ok());
+        assert!(kernel.derive_capability("cap-0", "cap-1").is_ok());
+        assert!(kernel.derive_capability("cap-1", "cap-2").is_ok());
+        assert!(kernel.derive_capability("cap-2", "cap-3").is_ok());
+        assert!(kernel.derive_capability("cap-3", "cap-4").is_ok());
+
+        assert_eq!(
+            kernel.derive_capability("cap-4", "cap-5"),
+            Err(KernelMutationError::DerivationDepthExceeded {
+                parent_capability_id: capability_id("cap-4"),
+                requested_depth: super::MAX_CAPABILITY_DERIVATION_DEPTH + 1,
+                max_depth: super::MAX_CAPABILITY_DERIVATION_DEPTH,
             })
         );
     }

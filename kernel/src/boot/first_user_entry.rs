@@ -15,6 +15,10 @@ use crate::boot::bring_up_failure_matrix::{
     BringUpReporter, ClassifiedBringUpFailure, ReporterError,
 };
 use crate::boot::qemu_evidence_channel::EvidenceWrite;
+use crate::cap::address_space_activation::{
+    AddressSpaceAuthority, AddressSpaceId, Sv39ActivationState, Sv39Satp,
+};
+use crate::cap::page_grant::WardId;
 use crate::mem::real_paging_bring_up::{RealPagingBringUp, Translation};
 use crate::mem::rust_kernel_constructor::KernelBootImage;
 use crate::microkernel_contracts::bring_up::{BringUpFailureCode, BringUpMilestoneId};
@@ -25,8 +29,9 @@ use crate::microkernel_contracts::paging::{
 use crate::microkernel_contracts::qemu_evidence::QemuTerminalStatus;
 use crate::microkernel_contracts::scheduler_transfer::BootScheduleClaim;
 use crate::microkernel_contracts::user_entry::{
-    FirstUserContext, FirstUserExecutionReport, FirstUserImageLayout, FirstUserTrapExpectation,
-    FIRST_USER_STACK_ALIGNMENT_BYTES, SSTATUS_SPIE_BIT,
+    validate_user_entry_eligibility, FirstUserContext, FirstUserExecutionReport,
+    FirstUserImageLayout, FirstUserTrapExpectation, UserEntryAddressBounds, UserEntryContext,
+    UserEntryEligibilityError, FIRST_USER_STACK_ALIGNMENT_BYTES, SSTATUS_SPIE_BIT,
 };
 
 pub const FIRST_USER_TEXT_BASE: u64 = 0x0000_0000_0040_0000;
@@ -40,6 +45,8 @@ pub const FIRST_USER_SUCCESS_EXIT_CODE: usize = 0;
 // This instruction ceiling exists only to prove the demo handoff terminates;
 // scheduler/timer preemption should replace it once P26+ owns time slicing.
 pub const FIRST_USER_MAX_INSTRUCTIONS: u16 = 16;
+pub const FIRST_USER_KERNEL_BASE: u64 = 0xffff_ffc0_0000_0000;
+pub const FIRST_USER_WARD: WardId = WardId(0);
 
 const OPCODE_OP_IMM: u32 = 0b001_0011;
 const OPCODE_SYSTEM: u32 = 0b111_0011;
@@ -104,6 +111,9 @@ pub enum FirstUserEntryError {
     UserModeStatusInvalid {
         sstatus: usize,
     },
+    UserEntryEligibilityRejected {
+        error: UserEntryEligibilityError,
+    },
     InstructionFetchOutOfBounds {
         program_counter: u64,
     },
@@ -136,7 +146,8 @@ impl FirstUserEntryError {
             | Self::PagingTranslationMissing { .. }
             | Self::PagingPermissionsRejected { .. }
             | Self::SupervisorScratchMissing
-            | Self::UserModeStatusInvalid { .. } => BringUpFailureCode::UserContextInvalid,
+            | Self::UserModeStatusInvalid { .. }
+            | Self::UserEntryEligibilityRejected { .. } => BringUpFailureCode::UserContextInvalid,
             Self::InstructionFetchOutOfBounds { .. }
             | Self::UnsupportedInstruction { .. }
             | Self::InstructionBudgetExceeded { .. }
@@ -290,6 +301,7 @@ pub fn prepare_first_user_launch<
             sstatus: context.sstatus,
         });
     }
+    validate_first_user_eligibility(image_layout, &context)?;
 
     let mut loaded_text = [0_u8; FIRST_USER_REGION_BYTES];
     loaded_text[..TEXT_BYTES].copy_from_slice(&binary.text_bytes);
@@ -428,6 +440,68 @@ fn validate_image_layout(image_layout: &FirstUserImageLayout) -> Result<(), Firs
         });
     }
     Ok(())
+}
+
+fn validate_first_user_eligibility(
+    image_layout: &FirstUserImageLayout,
+    context: &FirstUserContext,
+) -> Result<(), FirstUserEntryError> {
+    let satp = Sv39Satp::from_raw(context.satp as u64).map_err(|_| {
+        FirstUserEntryError::UserEntryEligibilityRejected {
+            error: UserEntryEligibilityError::InactiveAddressSpace,
+        }
+    })?;
+    let address_space = AddressSpaceId::new(FIRST_USER_WARD, satp.asid());
+    let mut activation = Sv39ActivationState::new();
+    activation
+        .switch_address_space(
+            AddressSpaceAuthority::for_ward(FIRST_USER_WARD),
+            address_space,
+            satp,
+        )
+        .map_err(|_| FirstUserEntryError::UserEntryEligibilityRejected {
+            error: UserEntryEligibilityError::InactiveAddressSpace,
+        })?;
+    activation.observe_sfence_vma(address_space).map_err(|_| {
+        FirstUserEntryError::UserEntryEligibilityRejected {
+            error: UserEntryEligibilityError::InactiveAddressSpace,
+        }
+    })?;
+
+    validate_user_entry_eligibility(
+        AddressSpaceAuthority::for_ward(FIRST_USER_WARD),
+        &activation,
+        &UserEntryContext {
+            ward: FIRST_USER_WARD,
+            thread_object_id: image_layout.thread_object_id.clone(),
+            address_space,
+            pc: context.program_counter,
+            sp: context.stack_pointer,
+            sstatus: context.sstatus,
+            satp: context.satp,
+        },
+        user_entry_bounds(image_layout),
+    )
+    .map_err(|error| FirstUserEntryError::UserEntryEligibilityRejected { error })
+}
+
+fn user_entry_bounds(image_layout: &FirstUserImageLayout) -> UserEntryAddressBounds {
+    let text_high = image_layout
+        .text_region
+        .virtual_address
+        .saturating_add(image_layout.text_region.size_bytes);
+    let data_high = image_layout
+        .data_region
+        .virtual_address
+        .saturating_add(image_layout.data_region.size_bytes);
+    UserEntryAddressBounds {
+        user_low: image_layout
+            .text_region
+            .virtual_address
+            .min(image_layout.data_region.virtual_address),
+        user_high: text_high.max(data_high),
+        kernel_base: FIRST_USER_KERNEL_BASE,
+    }
 }
 
 fn ensure_user_execute_translation(
@@ -702,7 +776,7 @@ mod tests {
         assert!(contents.contains("BOOT_MANIFEST=\"${P25_DIR}/qemu_virt_boot/Cargo.toml\""));
         assert!(contents.contains("KERNEL_MANIFEST=\"${P25_DIR}/Cargo.toml\""));
         assert!(contents.contains(
-            "KERNEL_PATH=\"${BOOT_DIR}/target/riscv64gc-unknown-none-elf/release/kernel-qemu-virt-boot\""
+            "KERNEL_PATH=\"${MICROKERNEL_DIR}/target/riscv64gc-unknown-none-elf/release/kernel-qemu-virt-boot\""
         ));
         assert!(contents.contains("test -f \"${KERNEL_MANIFEST}\""));
         assert!(contents.contains("test -f \"${HARNESS_MANIFEST}\""));

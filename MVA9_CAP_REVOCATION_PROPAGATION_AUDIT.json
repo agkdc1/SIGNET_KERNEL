@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "slice": "MVA-9 capability revocation propagation",
+  "scope": "Minimal bounded capability derivation and revocation propagation layered on MVA-8 endpoint transfer and MVA-6/MVA-7 activation/user-entry predicates.",
+  "claims": [
+    "bounded parent/child derivation identity",
+    "live unrevoked current-epoch validation before derivation",
+    "bounded descendant revocation propagation",
+    "double revocation idempotence",
+    "stale capability rejection",
+    "fail-closed IPC endpoint transfer and scheduler handoff",
+    "page grant and address-space activation reject revoked/stale capability-like state where represented"
+  ],
+  "non_claims": [
+    "not seL4-equivalent",
+    "not a full capability derivation tree proof",
+    "not a full scheduler proof",
+    "not a timing proof",
+    "not a hardware proof"
+  ],
+  "rust_tests": [
+    {
+      "command": "cargo fmt --all -- --check",
+      "result": "pass"
+    },
+    {
+      "command": "cargo test -p kernel cap::revocation_and_epoch_safety -- --nocapture",
+      "result": "pass",
+      "tests": 12
+    },
+    {
+      "command": "cargo test -p kernel cap -- --nocapture",
+      "result": "pass",
+      "tests": 61
+    },
+    {
+      "command": "cargo test -p kernel ipc -- --nocapture",
+      "result": "pass",
+      "tests": 36
+    },
+    {
+      "command": "cargo test -p kernel scheduler -- --nocapture",
+      "result": "pass",
+      "tests": 27
+    },
+    {
+      "command": "cargo test -p kani_rust_safety_harnesses",
+      "result": "pass",
+      "tests": 21
+    },
+    {
+      "command": "cargo test -p kernel",
+      "result": "pass",
+      "tests": 275
+    },
+    {
+      "command": "cargo test --workspace",
+      "result": "pass on rerun",
+      "note": "Initial run reached Aeneas audit pass but had one unrelated SMP deferred-IPI assertion. The isolated SMP test passed and the full workspace rerun passed."
+    }
+  ],
+  "kani": [
+    {
+      "harness": "mva9_revoked_parent_invalidates_bounded_child",
+      "result": "successful"
+    },
+    {
+      "harness": "mva9_stale_epoch_endpoint_transfer_rejected",
+      "result": "successful"
+    },
+    {
+      "harness": "mva9_page_address_space_revoked_stale_rejected",
+      "result": "successful"
+    },
+    {
+      "harness": "mva9_scheduler_handoff_cannot_bypass_revocation",
+      "result": "successful"
+    },
+    {
+      "harness": "mva9_double_revocation_idempotent_fail_closed",
+      "result": "successful"
+    },
+    {
+      "harness": "mva9_bounded_derivation_length_prevents_unbounded_traversal",
+      "result": "successful"
+    }
+  ],
+  "coq": {
+    "command": "make -f Makefile.coq -C coq_abstract_spec_obligations",
+    "result": "pass",
+    "file": "coq_abstract_spec_obligations/proof/Mva9CapRevocationPropagationRefinement.v"
+  },
+  "qemu": {
+    "command": "./scripts/run_qemu_virt_docker.sh 2>&1 | tee mva9_qemu_smoke.log",
+    "result": "pass",
+    "log": "mva9_qemu_smoke.log",
+    "markers": [
+      "BOOT OK",
+      "L8|0001|PASS|sequential-proof-lift",
+      "DEFERRED_IPI: PASS",
+      "P18|0000000C|M|1FFF|bring-up-success",
+      "P18|0000000D|S|0000|success"
+    ]
+  },
+  "touched_files": [
+    "kernel/src/microkernel_contracts.rs",
+    "kernel/src/cap/revocation_and_epoch_safety.rs",
+    "kernel/src/ipc/endpoint_transfer.rs",
+    "kernel/src/sched/minimal_scheduler_transfer.rs",
+    "kernel/src/cap/page_grant.rs",
+    "kernel/src/cap/address_space_activation.rs",
+    "kernel/src/cap/mmu_grant_table.rs",
+    "kernel/src/boot/contracts_user_entry.rs",
+    "kani_rust_safety_harnesses/src/lib.rs",
+    "contracts/kani_rust_safety_harnesses.rs",
+    "coq_abstract_spec_obligations/proof/Mva9CapRevocationPropagationRefinement.v",
+    "coq_abstract_spec_obligations/_CoqProject",
+    "MVA9_CAP_REVOCATION_PROPAGATION_AUDIT.md",
+    "MVA9_CAP_REVOCATION_PROPAGATION_AUDIT.json",
+    "mva9_qemu_smoke.log"
+  ]
+}

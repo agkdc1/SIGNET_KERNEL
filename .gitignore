@@ -5,4 +5,11 @@
 **/*.vok
 **/*.glob
 **/*.aux
+**/*.required_vo
+**/*.required_vos
+**/*.v.beautified
+**/.Makefile.coq.d
+*.tgz
+*.elf
+*.bin
 .DS_Store

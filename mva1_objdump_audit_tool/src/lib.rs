@@ -522,6 +522,7 @@ fn evaluate_rule(
 
 fn instruction_matches_pattern(instruction: &ObjdumpObservedInstruction, pattern: &str) -> bool {
     instruction.normalized == pattern
+        || (instruction.normalized == "fence" && pattern == "fence iorw,iorw")
         || (pattern == "sfence.vma" && instruction.normalized.starts_with("sfence.vma"))
         || (pattern == "fence.i" && instruction.normalized == "fence.i")
 }
@@ -656,12 +657,12 @@ fn absolutize(base: &Path, path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        evaluate_rule, parse_disassembly, parse_section_headers, parse_symbol_table,
-        resolve_boundary, unix_seconds_to_utc_iso8601, Boundary,
+        evaluate_rule, instruction_matches_pattern, parse_disassembly, parse_section_headers,
+        parse_symbol_table, resolve_boundary, unix_seconds_to_utc_iso8601, Boundary,
     };
     use crate::contracts::{
         ObjdumpAuditRule, ObjdumpAuditVerdict, ObjdumpBoundaryKind, ObjdumpFenceObligationKind,
-        ObjdumpFencePatternRequirement,
+        ObjdumpFencePatternRequirement, ObjdumpObservedInstruction,
     };
 
     const SECTIONS: &str = "
@@ -728,6 +729,18 @@ SYMBOL TABLE:
             .map(|instruction| instruction.normalized.clone())
             .collect();
         assert_eq!(normalized, vec!["fence iorw,iorw", "fence rw,rw"]);
+    }
+
+    #[test]
+    fn accepts_gnu_objdump_bare_fence_as_default_full_barrier() {
+        let instruction = ObjdumpObservedInstruction {
+            address_hex: "0x802002fa".to_string(),
+            mnemonic: "fence".to_string(),
+            operands: String::new(),
+            normalized: "fence".to_string(),
+            raw_line: "    802002fa:\t0ff0000f          \tfence".to_string(),
+        };
+        assert!(instruction_matches_pattern(&instruction, "fence iorw,iorw"));
     }
 
     #[test]

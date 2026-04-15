@@ -1,5 +1,16 @@
 -Q proof CoqAbstractSpecObligations
 proof/AbstractSpec.v
+proof/Mva2GrantPageRefinement.v
+proof/Mva3MmuGrantPageRefinement.v
+proof/Mva4Sv39GrantPageRefinement.v
+proof/Mva5Sv39WalkInstallRefinement.v
+proof/Mva6SatpFlushActivationRefinement.v
+proof/Mva7UserEntryContextRefinement.v
+proof/Mva8IpcEndpointTransferRefinement.v
+proof/Mva9CapRevocationPropagationRefinement.v
+proof/Mva10FaultReplyCapabilityRefinement.v
+proof/Mva11NotificationWaitqueueRefinement.v
+proof/Mva12ReadyQueueBklRefinement.v
 proof/CapabilityIsolation.v
 proof/EpochSafetyObligations.v
 proof/IpcHandoffCorrectness.v

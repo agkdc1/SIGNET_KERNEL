@@ -8,7 +8,7 @@ KERNEL_MANIFEST="${P25_DIR}/Cargo.toml"
 HARNESS_MANIFEST="${KERNEL_MANIFEST}"
 
 BOOT_DIR="${P25_DIR}"
-KERNEL_PATH="${BOOT_DIR}/target/riscv64gc-unknown-none-elf/release/kernel-qemu-virt-boot"
+KERNEL_PATH="${MICROKERNEL_DIR}/target/riscv64gc-unknown-none-elf/release/kernel-qemu-virt-boot"
 
 test -f "${BOOT_MANIFEST}"
 test -f "${KERNEL_MANIFEST}"

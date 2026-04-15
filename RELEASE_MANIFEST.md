@@ -19,6 +19,13 @@
 
 ## Current Release Blockers
 
-- Current MVA-1 release/refinement summaries record a failing objdump/fence audit item.
 - No full-kernel refinement proof exists.
 - QEMU evidence remains QEMU-only execution evidence, not hardware proof.
+
+## MVA12 Ready-Queue BKL Binding
+
+- Bounded ready-queue mutation evidence is represented by `MVA12_READYQUEUE_BKL_AUDIT.md` and `MVA12_READYQUEUE_BKL_AUDIT.json`.
+- Concrete Rust slice: `kernel/src/sched/ready_queue_bkl.rs`.
+- Kani inventory and harness slice: `contracts/kani_rust_safety_harnesses.rs` and `kani_rust_safety_harnesses/src/lib.rs`, including `prove_mva12_ready_queue_enqueue_requires_bkl`, `prove_mva12_ready_queue_dequeue_requires_bkl`, `prove_mva12_ready_queue_capacity_bounded`, `prove_mva12_notification_wakeup_enqueues_same_ward_under_bkl`, `prove_mva12_no_cross_ward_wakeup_without_authority`, `prove_mva12_revoked_capability_prevents_ready_queue_mutation`, `prove_mva12_ready_queue_mutation_does_not_bypass_mva7_user_entry`, and `prove_mva12_ready_queue_mutation_does_not_bypass_mva10_reply_fault`.
+- Coq obligation source: `coq_abstract_spec_obligations/proof/Mva12ReadyQueueBklRefinement.v`.
+- Scope is bounded ready-queue enqueue/dequeue under the Big Kernel Lock and MVA11 notification wakeup interaction. It is not seL4 equivalence, not full scheduler correctness, not timing proof, and not hardware proof.

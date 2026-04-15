@@ -4,7 +4,7 @@ Signet is a research microkernel for RISC-V QEMU `virt`. It focuses on a small a
 
 ## Status
 
-The kernel crate builds as `no_std` and the evidence tree records QEMU boot and SMP validation for scoped scenarios. Coq proof artifacts cover focused model obligations, and Kani evidence covers checked Rust-level harness obligations. The current MVA-1 bundle is assurance scaffolding and currently records a failing objdump/fence audit item that blocks a stronger release claim.
+The kernel crate builds as `no_std` and the evidence tree records QEMU boot and SMP validation for scoped scenarios. Coq proof artifacts cover focused model obligations, and Kani evidence covers checked Rust-level harness obligations. The local correction rerun records passing Coq, Kani, QEMU `virt`, and final-ELF objdump/fence audit checks for this staging export. The current MVA-1 bundle remains assurance scaffolding, not a certification or seL4-equivalence claim.
 
 ## Workspace Layout
 

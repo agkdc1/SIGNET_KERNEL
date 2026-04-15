@@ -317,7 +317,10 @@ fn map_direct_transfer_error(error: MinimalSchedulerTransferError) -> FastpathSw
         MinimalSchedulerTransferError::Scheduler(_)
         | MinimalSchedulerTransferError::InitialThreadNotRunnable { .. }
         | MinimalSchedulerTransferError::RunnableThreadCountOutOfRange { .. }
-        | MinimalSchedulerTransferError::InitialThreadNotFound { .. } => {
+        | MinimalSchedulerTransferError::InitialThreadNotFound { .. }
+        | MinimalSchedulerTransferError::ScheduledThreadMismatch { .. }
+        | MinimalSchedulerTransferError::UserEntryEligibilityRejected { .. }
+        | MinimalSchedulerTransferError::ReplyCapabilityRejected { .. } => {
             FastpathSwitchError::SenderEndpointCapabilityMissing
         }
     }

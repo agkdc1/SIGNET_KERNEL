@@ -582,10 +582,7 @@ mod tests {
 
     #[test]
     fn absolute_paths_do_not_gain_duplicate_root_separator() {
-        assert_eq!(
-            normalize_path(Path::new("/repository")),
-            "/repository"
-        );
+        assert_eq!(normalize_path(Path::new("/repository")), "/repository");
     }
 
     #[test]
